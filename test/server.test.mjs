@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,12 +9,16 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 const serverPath = fileURLToPath(new URL('../server.mjs', import.meta.url));
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=', 'base64');
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=', 'base64');
+const badChecksum = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aWQAAAAASUVORK5CYII=';
+const badChunkLength = Buffer.from(png);
+badChunkLength.writeUInt32BE(0x7fffffff, 33);
 
 test('stdio image generation and trust boundaries', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'omniroute-test-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   let mode = 'success';
+  let encoded = png.toString('base64');
   let requests = 0;
   let lastRequest;
   const http = createServer(async (req, res) => {
@@ -25,7 +29,7 @@ test('stdio image generation and trust boundaries', async (t) => {
     if (mode === 'auth') {
       res.writeHead(401).end('secret upstream response');
     } else {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ b64_json: mode === 'success' ? png.toString('base64') : 'bm90IGEgcG5n' }] }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ b64_json: encoded }] }));
     }
   });
   await new Promise(resolve => http.listen(0, '127.0.0.1', resolve));
@@ -49,8 +53,13 @@ test('stdio image generation and trust boundaries', async (t) => {
     url: '/v1/images/generations', authorization: 'Bearer test-router-key',
     body: { model: 'codex/gpt-image-2', prompt: 'a small tree', size: '1024x1024', output_format: 'png' }
   });
-  mode = 'bad';
-  assert.equal((await client.callTool({ name: 'generate_image', arguments: { prompt: 'test' } })).isError, true);
+  for (const invalid of ['bm90IGEgcG5n', badChecksum, badChunkLength.toString('base64')]) {
+    encoded = invalid;
+    const result = await client.callTool({ name: 'generate_image', arguments: { prompt: 'test' } });
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, /invalid PNG/);
+    assert.deepEqual(await readdir(path.dirname(output)), [path.basename(output)]);
+  }
   mode = 'auth';
   const auth = await client.callTool({ name: 'generate_image', arguments: { prompt: 'test' } });
   assert.equal(auth.isError, true);

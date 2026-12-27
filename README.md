@@ -12,7 +12,7 @@ OpenCode ── MCP over stdio ──► generate_image ──► OmniRoute ─�
 
 ## Quick start
 
-1. Use Node.js 22 or newer and a running OmniRoute instance. Check that OmniRoute can generate an image with **GPT Image 2 (Codex)**, not the OpenAI API provider. This tool uses your existing Codex connection and its usage limits.
+1. Use Node.js 22.2.0 or newer and a running OmniRoute instance. Check that OmniRoute can generate an image with **GPT Image 2 (Codex)**, not the OpenAI API provider. This tool uses your existing Codex connection and its usage limits.
 2. Clone and install the tagged release:
 
    ```sh

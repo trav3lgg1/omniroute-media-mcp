@@ -1,15 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { crc32 } from 'node:zlib';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
 const MAX_BODY = 25 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-const PNG_END = Buffer.from([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
 
 class ImageError extends Error {}
+
+function hasIntactPngChunks(image) {
+  if (!image.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) return false;
+  // shortcut: validate chunk integrity, not pixel decoding; use a decoder if reading pixels.
+  let hasImageData = false;
+  for (let offset = PNG_SIGNATURE.length; offset + 12 <= image.length;) {
+    const length = image.readUInt32BE(offset);
+    const end = offset + 8 + length;
+    if (end + 4 > image.length || crc32(image.subarray(offset + 4, end)) !== image.readUInt32BE(end)) return false;
+    const type = image.toString('latin1', offset + 4, offset + 8);
+    if (offset === PNG_SIGNATURE.length ? type !== 'IHDR' || length !== 13 : type === 'IHDR') return false;
+    if (type === 'IDAT' && length > 0) hasImageData = true;
+    if (type === 'IEND') return hasImageData && length === 0 && end + 4 === image.length;
+    offset = end + 4;
+  }
+  return false;
+}
 
 function endpoint() {
   const url = new URL(process.env.OMNIROUTE_BASE_URL ?? 'http://127.0.0.1:20128/v1');
@@ -73,9 +90,7 @@ server.registerTool('generate_image', {
       throw new ImageError('Upstream returned an invalid PNG');
     }
     const image = Buffer.from(encoded, 'base64');
-    if (image.length < 45 || image.toString('base64') !== encoded ||
-        !image.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE) ||
-        !image.subarray(-PNG_END.length).equals(PNG_END)) {
+    if (image.toString('base64') !== encoded || !hasIntactPngChunks(image)) {
       throw new ImageError('Upstream returned an invalid PNG');
     }
     const directory = path.resolve(process.env.OMNIROUTE_OUTPUT_DIR || process.cwd());
