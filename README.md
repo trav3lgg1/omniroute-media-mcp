@@ -1,5 +1,8 @@
 # OmniRoute Media MCP
 
+> **⚠️ CAUTION: HOLY VIBECODE!**  
+> *The vibecodometer is peaking.* Built with pure vibes and AI prompts—expect bugs. PRs and issues to fix my mess are gladly accepted!
+
 [![Tests](https://github.com/trav3lgg1/omniroute-media-mcp/actions/workflows/test.yml/badge.svg)](https://github.com/trav3lgg1/omniroute-media-mcp/actions/workflows/test.yml)
 
 Generate images from OpenCode using the connections you already configured in [OmniRoute](https://github.com/cheaper-inference/OmniRoute). Use subscription sign-in such as Codex when your OmniRoute version and account support it. The MCP doesn't sign in to providers, store provider API keys, or automate a browser.
