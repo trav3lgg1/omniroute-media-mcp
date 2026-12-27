@@ -1,7 +1,7 @@
 {
   "name": "omniroute-media-mcp",
-  "version": "0.1.0",
-  "description": "Generate images through OmniRoute's Codex connection from an MCP client",
+  "version": "0.2.0",
+  "description": "Generate images through existing OmniRoute connections from an MCP client",
   "private": true,
   "type": "module",
   "license": "MIT",

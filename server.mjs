@@ -28,6 +28,20 @@ function hasIntactPngChunks(image) {
   return false;
 }
 
+function validModel(model) {
+  return typeof model === 'string' && model.length <= 256 &&
+    model.includes('/') && !/[^A-Za-z0-9._@:/-]/.test(model) &&
+    model.split('/').every(segment => segment && !segment.startsWith('.') && !segment.includes('..'));
+}
+
+function imageExtension(image) {
+  if (hasIntactPngChunks(image)) return 'png';
+  // shortcut: validate container boundaries, not decoded pixels; use a decoder if reading pixels.
+  if (image.length >= 4 && image[0] === 0xff && image[1] === 0xd8 && image[image.length - 2] === 0xff && image[image.length - 1] === 0xd9) return 'jpg';
+  if (image.length >= 20 && image.toString('latin1', 0, 4) === 'RIFF' && image.readUInt32LE(4) + 8 === image.length && image.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  if (image.length >= 14 && ['GIF87a', 'GIF89a'].includes(image.toString('latin1', 0, 6)) && image[image.length - 1] === 0x3b) return 'gif';
+}
+
 function endpoint() {
   const url = new URL(process.env.OMNIROUTE_BASE_URL ?? 'http://127.0.0.1:20128/v1');
   if (url.username || url.password || url.search || url.hash || !['/', '/v1', '/v1/'].includes(url.pathname) ||
@@ -59,42 +73,71 @@ async function readJson(response) {
   }
 }
 
-const server = new McpServer({ name: 'omniroute-media-mcp', version: '0.1.0' });
-server.registerTool('generate_image', {
-  description: 'Generate an image through OmniRoute and save it locally.',
-  inputSchema: z.strictObject({ prompt: z.string().trim().min(1).max(8000) })
-}, async ({ prompt }, { signal: cancelled }) => {
+async function request(catalog, cancelled, body) {
+  let url;
+  try { url = endpoint(); } catch { throw new ImageError('Invalid OMNIROUTE_BASE_URL'); }
+  const headers = { 'content-type': 'application/json' };
+  if (process.env.OMNIROUTE_API_KEY) headers.authorization = `Bearer ${process.env.OMNIROUTE_API_KEY}`;
+  const signal = AbortSignal.any([cancelled, AbortSignal.timeout(catalog ? 30000 : 180000)]);
+  let response;
   try {
-    let url;
-    try { url = endpoint(); } catch { throw new ImageError('Invalid OMNIROUTE_BASE_URL'); }
-    const headers = { 'content-type': 'application/json' };
-    if (process.env.OMNIROUTE_API_KEY) headers.authorization = `Bearer ${process.env.OMNIROUTE_API_KEY}`;
-    const signal = AbortSignal.any([cancelled, AbortSignal.timeout(180000)]);
-    let response;
-    try {
-      response = await fetch(url, {
-        method: 'POST', headers, redirect: 'error', signal,
-        body: JSON.stringify({ model: 'codex/gpt-image-2', prompt, size: '1024x1024', output_format: 'png' })
-      });
-    } catch {
-      throw new ImageError('Could not complete the OmniRoute request');
+    response = await fetch(url, { method: catalog ? 'GET' : 'POST', headers, redirect: 'error', signal,
+      ...(catalog ? {} : { body: JSON.stringify(body) }) });
+  } catch { throw new ImageError('Could not complete the OmniRoute request'); }
+  if (!response.ok) {
+    await response.body?.cancel();
+    const message = { 401: 'authentication failed', 403: 'access denied', 429: 'rate limit exceeded' }[response.status] ?? `HTTP ${response.status}`;
+    throw new ImageError(`OmniRoute ${message}`);
+  }
+  return { result: await readJson(response), signal };
+}
+
+const server = new McpServer({ name: 'omniroute-media-mcp', version: '0.2.0' });
+server.registerTool('list_image_models', {
+  description: 'List image model identifiers advertised by OmniRoute; availability does not guarantee authorization.',
+  inputSchema: z.strictObject({})
+}, async (_, { signal }) => {
+  try {
+    const { result } = await request(true, signal);
+    if (!Array.isArray(result?.data)) throw new ImageError('Upstream returned an invalid model catalog');
+    const ids = [...new Set(result.data.map(item => item?.id).filter(validModel))];
+    return { content: [{ type: 'text', text: JSON.stringify(ids) }] };
+  } catch (error) {
+    return { isError: true, content: [{ type: 'text', text: error instanceof ImageError ? error.message : 'Model listing did not complete' }] };
+  }
+});
+
+server.registerTool('generate_image', {
+  description: 'Generate an image through OmniRoute and return its local file path. Use the configured default unless a model is requested.',
+  inputSchema: z.strictObject({
+    prompt: z.string().trim().min(1).max(8000),
+    model: z.string().max(256).describe('Optional provider/model ID from OmniRoute.').optional()
+  })
+}, async ({ prompt, model }, { signal: cancelled }) => {
+  try {
+    model ??= process.env.OMNIROUTE_IMAGE_MODEL ?? 'codex/gpt-image-2';
+    if (!validModel(model)) throw new ImageError('Invalid image model identifier');
+    const { result, signal } = await request(false, cancelled, { model, prompt, response_format: 'b64_json' });
+    const item = result?.data?.[0];
+    let encoded = item?.b64_json;
+    let declared;
+    if (encoded === undefined && typeof item?.url === 'string') {
+      const comma = item.url.indexOf(',');
+      const match = comma > 0 && comma <= 24 && /^data:image\/(png|jpeg|webp|gif);base64$/.exec(item.url.slice(0, comma));
+      if (!match) throw new ImageError('Upstream returned an unsupported image URL');
+      declared = match[1];
+      encoded = item.url.slice(comma + 1);
     }
-    if (!response.ok) {
-      await response.body?.cancel();
-      const message = { 401: 'authentication failed', 403: 'access denied', 429: 'rate limit exceeded' }[response.status] ?? `HTTP ${response.status}`;
-      throw new ImageError(`OmniRoute ${message}`);
-    }
-    const result = await readJson(response);
-    const encoded = result?.data?.[0]?.b64_json;
     if (typeof encoded !== 'string' || encoded.length % 4 !== 0) {
-      throw new ImageError('Upstream returned an invalid PNG');
+      throw new ImageError('Upstream returned an invalid or unsupported image');
     }
     const image = Buffer.from(encoded, 'base64');
-    if (image.toString('base64') !== encoded || !hasIntactPngChunks(image)) {
-      throw new ImageError('Upstream returned an invalid PNG');
+    const extension = imageExtension(image);
+    if (image.toString('base64') !== encoded || !extension || (declared && (declared === 'jpeg' ? 'jpg' : declared) !== extension)) {
+      throw new ImageError('Upstream returned an invalid or unsupported image');
     }
     const directory = path.resolve(process.env.OMNIROUTE_OUTPUT_DIR || process.cwd());
-    const filename = path.join(directory, `omniroute-${randomUUID()}.png`);
+    const filename = path.join(directory, `omniroute-${randomUUID()}.${extension}`);
     try {
       await mkdir(directory, { recursive: true });
       signal.throwIfAborted();

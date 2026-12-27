@@ -3,4 +3,8 @@ node_modules/
 .env.*
 *.log
 omniroute-*.png
+omniroute-*.jpg
+omniroute-*.jpeg
+omniroute-*.webp
+omniroute-*.gif
 graphify-out/
